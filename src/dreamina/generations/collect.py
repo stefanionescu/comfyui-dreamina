@@ -10,13 +10,13 @@ from typing import TYPE_CHECKING
 import asyncio
 from datetime import UTC, datetime, timedelta
 
-from ..cli import parse_reply, send_command
-from .waiting import wait_for_operation
+from ..cli import parse_reply
+from .waiting import send_read, wait_for_operation
 from ..failures import build_failure, build_generation_failure
 from ..downloads import download_resources
 from ...state.runs import NodeView, NodeShowReply
 from ...state.errors import ErrorCode, DreaminaError, SubmissionAbsentError
-from ...config.dreamina import DREAMINA_URLS
+from ...config.dreamina import CALL_SECONDS, DREAMINA_URLS
 from ...config.execution import PROGRESS_STEPS
 from ...state.generations import GenerationRecord, GenerationResult
 from ...config.generations import OPERATION_STATES, RECORD_RETENTION_SECONDS
@@ -98,8 +98,11 @@ class CollectOperation:
     async def _read_node(self, deadline: float) -> dict[str, Json]:
         """Read the generation's canvas node as Dreamina returns it; a missing node deletes the record.
 
+        A show call lost on the way is sent again as `send_read` says, so a dropped connection does not give up a
+        billed generation.
+
         Args:
-            deadline: The monotonic time by which the show call must end.
+            deadline: The monotonic time after which a lost show call is not sent again.
 
         Returns:
             The node as the JSON object Dreamina returns.
@@ -112,7 +115,7 @@ class CollectOperation:
         record = self.record
         arguments = ('node', 'show', '--project-id', record.project_id, '--node-id', record.node_id)
         try:
-            result = await send_command(arguments, max(deadline - time.monotonic(), 1.0))
+            result = await send_read(arguments, deadline, CALL_SECONDS['READ'])
             if not result.reply.ok:
                 raise build_failure(result, CLI_FAILED)
             nodes = parse_reply(result.reply.payload, NodeShowReply).nodes
