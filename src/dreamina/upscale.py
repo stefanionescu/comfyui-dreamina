@@ -13,7 +13,7 @@ import asyncio
 from datetime import UTC, datetime
 
 from .cli import parse_reply, send_command
-from .canvas import find_canvas, create_canvas
+from .canvas import prepare_canvas
 from .uploads import send_media
 from .contract import read_rule, validate_cli
 from .failures import build_failure, sanitize_reason
@@ -221,7 +221,7 @@ class UpscaleOperation:
         values, mode = await self._plan_upscale()
         if progress is not None:
             await progress(PROGRESS_STEPS['CHECKED'])
-        canvas = await find_canvas(self.canvas) or await create_canvas(self.canvas)
+        canvas = await prepare_canvas(self.canvas)
         imported = await self._create_sources(canvas.project_id, configuration.settings, deadline)
         if progress is not None:
             await progress(PROGRESS_STEPS['UPLOADED'])

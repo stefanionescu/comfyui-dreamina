@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 from ..cli import parse_reply, send_command
 from ..modes import choose_mode
-from ..canvas import find_canvas, create_canvas
+from ..canvas import prepare_canvas
 from ..models import find_model
 from .collect import CollectOperation
 from .waiting import validate_lost_run
@@ -145,7 +145,7 @@ class GenerationOperation:
 
         """
         plan = self.plan
-        canvas = await find_canvas(self.canvas) or await create_canvas(self.canvas)
+        canvas = await prepare_canvas(self.canvas)
         uploaded = await send_media(canvas.project_id, plan.local, self.encode, configuration.settings, deadline)
         ordered, placed = plan_references(plan.references, plan.local, uploaded)
         text = ('--prompt', format_prompt(prompt, placed)) if prompt else ('--title', plan.title)

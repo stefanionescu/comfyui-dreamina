@@ -1,7 +1,7 @@
 """Find the canvas every node writes to, and create it when there is none.
 
-Every run lists the account's canvases first, so a new canvas replaces one the person deleted on Dreamina before any
-upload or run.
+Every run checks the account's canvas list first, so a new canvas replaces one the person deleted on Dreamina before any
+upload or run. Runs that reach the check at the same time share one check, so they create at most one canvas.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import TYPE_CHECKING
 import asyncio
+import weakref
 
 from .cli import parse_reply, send_command
 from .failures import build_failure
@@ -21,6 +22,9 @@ from ..config.messages.run import CLI_FAILED
 
 if TYPE_CHECKING:
     from ..storage.canvas import CanvasStore
+
+# The canvas step in flight on each event loop, which every caller that reaches the step at the same time shares.
+_STEPS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Task[CanvasRecord]] = weakref.WeakKeyDictionary()
 
 
 async def _is_listed(project_id: str) -> bool:
@@ -50,25 +54,7 @@ async def _is_listed(project_id: str) -> bool:
         cursor = page.next_cursor
 
 
-async def find_canvas(store: CanvasStore) -> CanvasRecord | None:
-    """Return the saved canvas while Dreamina still lists it; None when the store holds none or the person deleted it.
-
-    The next create_canvas replaces the record of a deleted canvas, so this function keeps the record.
-
-    Args:
-        store: The store that holds the saved canvas record.
-
-    Returns:
-        The saved record, or None.
-
-    """
-    record = await asyncio.to_thread(store.read)
-    if record is None or not await _is_listed(record.project_id):
-        return None
-    return record
-
-
-async def create_canvas(store: CanvasStore) -> CanvasRecord:
+async def _create_canvas(store: CanvasStore) -> CanvasRecord:
     """Create the pack's canvas with an ID made here, and save it.
 
     Only a lost or unreadable reply sends the same call again, once, with the same ID, so a lost reply never leaves a
@@ -101,4 +87,58 @@ async def create_canvas(store: CanvasStore) -> CanvasRecord:
     return record
 
 
-__all__ = ['create_canvas', 'find_canvas']
+async def _run_canvas_step(store: CanvasStore) -> CanvasRecord:
+    """Return the saved canvas while the account's canvas list holds it, or create one over the record.
+
+    Args:
+        store: The store that holds the saved canvas record.
+
+    Returns:
+        The saved canvas, or the new one when the store holds none or the person deleted the saved one.
+
+    """
+    record = await asyncio.to_thread(store.read)
+    if record is not None and await _is_listed(record.project_id):
+        return record
+    return await _create_canvas(store)
+
+
+def _delete_step(step: asyncio.Task[CanvasRecord]) -> None:
+    """Drop a finished canvas step, so a later caller checks the canvas list again.
+
+    Its failure already reached every caller still waiting. Taking it here keeps a step whose callers all cancelled
+    from failing unseen.
+
+    Args:
+        step: The finished task.
+
+    """
+    del _STEPS[step.get_loop()]
+    if not step.cancelled():
+        step.exception()
+
+
+async def prepare_canvas(store: CanvasStore) -> CanvasRecord:
+    """Return the canvas every node writes to, sharing one canvas step with every caller that asks at the same time.
+
+    A task belongs to its event loop. ComfyUI runs each prompt, a batch included, on a new loop, so this module keeps
+    the step in flight per loop. Callers on one loop share the first caller's step, which reads the first caller's
+    store. Every caller passes the runtime's one store. A caller that comes after the step ends checks again. A
+    caller's cancel leaves the step running for the others.
+
+    Args:
+        store: The store that holds the saved canvas record.
+
+    Returns:
+        The saved or new canvas record.
+
+    """
+    loop = asyncio.get_running_loop()
+    step = _STEPS.get(loop)
+    if step is None:
+        step = _STEPS[loop] = asyncio.create_task(_run_canvas_step(store))
+        step.add_done_callback(_delete_step)
+    return await asyncio.shield(step)
+
+
+__all__ = ['prepare_canvas']

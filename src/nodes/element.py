@@ -14,7 +14,7 @@ from ..state.errors import ErrorCode, DreaminaError
 from ..comfy.runtime import get_runtime
 from ..comfy.execution import wait_for_run
 from ..config.dreamina import TITLE_MAX_UNITS
-from ..dreamina.canvas import find_canvas, create_canvas
+from ..dreamina.canvas import prepare_canvas
 from ..config.namespace import MENUS, NODE_PREFIX, SOCKET_TYPES
 from ..dreamina.uploads import send_media
 from ..state.references import ElementRequest
@@ -157,7 +157,7 @@ async def _send_element(sources: _Sources, title: str, description: str, deadlin
     """
     runtime = get_runtime()
     await validate_cli()
-    canvas = await find_canvas(runtime.canvas) or await create_canvas(runtime.canvas)
+    canvas = await prepare_canvas(runtime.canvas)
     settings = (await asyncio.to_thread(runtime.configuration.read_configuration)).settings
     uploaded = await send_media(canvas.project_id, sources.local, encode_local_file, settings, deadline)
     images = [reference for item, reference in zip(sources.local, uploaded, strict=True) if item.media == 'image']
